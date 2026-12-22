@@ -1,0 +1,182 @@
+<?php
+declare(strict_types=1);
+
+require_once __DIR__ . '/bootstrap.php';
+
+function default_settings(): array {
+    return [
+        'config_revision' => 1,
+        'brand_name' => 'Sangita Collection',
+        'tagline' => 'Fashion for Everyone',
+        'hero_eyebrow' => 'Nawalgarh, Rajasthan',
+        'hero_headline' => 'Spin & Win a Special In-Store Reward',
+        'hero_subtitle' => 'Try your luck for a discount coupon on your next visit. Rewards are valid on eligible in-store purchases only.',
+        'cta_label' => 'Spin to Win',
+        'store_address' => 'Sangita Collection, Nawalgarh, Rajasthan',
+        'store_phone' => '',
+        'campaign_id' => 'default-2026',
+        'campaign_name' => 'Launch Campaign',
+        'is_active' => true,
+        'min_spend_paise' => 150000,
+        'coupon_validity_days' => 7,
+        'end_at_utc' => null,
+        'show_countdown' => true,
+        'countdown_label' => 'Offer ends in',
+        'show_banner' => true,
+        'banner_text' => 'Coupon eligible on shopping of {minimum} and above.',
+        'banner_mode' => 'static',
+        'show_terms' => true,
+        'terms_text' => "Participation is free; no purchase is necessary to spin.\nOne spin per browser and, if supplied, per mobile number per campaign, subject to availability.\nCoupon eligible on shopping of ₹{minimum} and above.\nCoupon is valid at Sangita Collection on eligible in-store purchases only until the displayed expiry.\nCoupon is single-use; show the coupon code and verify the eligible bill before redemption.\nNot exchangeable for cash; offers cannot be combined unless explicitly stated by the store.\nPrize availability and effective chances are disclosed before participation.\nName and mobile number are optional. Providing details, following pages, or leaving a review is not required to participate.\nCampaign deadline controls new spins, not the validity of an already issued coupon.\nFor assistance, contact the store.",
+        'privacy_text' => "We collect only the information you choose to provide (name and/or mobile number) and a browser identifier cookie to manage one spin per browser per campaign. This information is used for coupon verification and campaign administration. Contact the store to request correction or deletion where applicable.",
+        'footer_note' => 'In-store rewards only. Terms apply.',
+        'sound_enabled' => true,
+        'social' => [
+            'instagram' => 'https://www.instagram.com/sangitacollection_/',
+            'facebook' => '',
+            'whatsapp' => '',
+            'review' => '',
+            'map' => '',
+        ],
+        'social_enabled' => [
+            'instagram' => true,
+            'facebook' => true,
+            'whatsapp' => true,
+            'review' => true,
+            'map' => true,
+        ],
+        'theme' => [
+            'bg' => '#100E0C',
+            'surface' => '#171411',
+            'surface2' => '#28221C',
+            'gold' => '#E5BD75',
+            'ivory' => '#F8EDDA',
+            'antique' => '#96703E',
+            'bronze' => '#815C30',
+            'muted' => '#D8C5AA',
+        ],
+        'seo_title' => 'Sangita Collection | Spin & Win',
+        'seo_description' => 'Spin the wheel at Sangita Collection and win an in-store reward coupon. Fashion for everyone.',
+    ];
+}
+
+function load_settings(PDO $pdo): array {
+    $stmt = $pdo->query('SELECT data_json FROM settings WHERE id = 1 LIMIT 1');
+    $row = $stmt->fetch();
+    $defaults = default_settings();
+    if (!$row) return $defaults;
+    $data = json_decode((string)$row['data_json'], true);
+    if (!is_array($data)) return $defaults;
+    $merged = array_replace_recursive($defaults, $data);
+    // normalize critical types
+    $merged['config_revision'] = max(1, (int)($merged['config_revision'] ?? 1));
+    $merged['min_spend_paise'] = max(0, (int)($merged['min_spend_paise'] ?? 150000));
+    $merged['coupon_validity_days'] = min(365, max(1, (int)($merged['coupon_validity_days'] ?? 7)));
+    $merged['is_active'] = (bool)($merged['is_active'] ?? true);
+    $merged['show_countdown'] = (bool)($merged['show_countdown'] ?? true);
+    $merged['show_banner'] = (bool)($merged['show_banner'] ?? true);
+    $merged['show_terms'] = (bool)($merged['show_terms'] ?? true);
+    $merged['sound_enabled'] = (bool)($merged['sound_enabled'] ?? true);
+    $merged['campaign_id'] = clean_text((string)($merged['campaign_id'] ?? 'default-2026'), 80) ?: 'default-2026';
+    $merged['banner_mode'] = ($merged['banner_mode'] ?? 'static') === 'scroll' ? 'scroll' : 'static';
+    return $merged;
+}
+
+function save_settings(PDO $pdo, array $settings): void {
+    $settings['config_revision'] = max(1, (int)($settings['config_revision'] ?? 1));
+    $json = json_encode($settings, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    if ($json === false) throw new RuntimeException('Unable to encode settings');
+    $stmt = $pdo->prepare('INSERT INTO settings (id, data_json) VALUES (1, :json)
+        ON DUPLICATE KEY UPDATE data_json = VALUES(data_json)');
+    $stmt->execute([':json' => $json]);
+}
+
+function bump_revision(array &$settings): void {
+    $settings['config_revision'] = max(1, (int)($settings['config_revision'] ?? 1)) + 1;
+}
+
+function get_prizes(PDO $pdo, bool $activeOnly = false): array {
+    $sql = 'SELECT id, label, details, weight, color, stock, enabled, position FROM prizes';
+    if ($activeOnly) {
+        $sql .= ' WHERE enabled = 1 AND weight > 0 AND (stock IS NULL OR stock > 0)';
+    }
+    $sql .= ' ORDER BY position ASC, id ASC';
+    return $pdo->query($sql)->fetchAll();
+}
+
+function total_eligible_weight(array $prizes): int {
+    $sum = 0;
+    foreach ($prizes as $p) {
+        if ((int)$p['enabled'] === 1 && (int)$p['weight'] > 0 && ($p['stock'] === null || (int)$p['stock'] > 0)) $sum += (int)$p['weight'];
+    }
+    return $sum;
+}
+
+function campaign_is_open(array $settings, ?DateTimeImmutable $now = null): bool {
+    if (empty($settings['is_active'])) return false;
+    $end = $settings['end_at_utc'] ?? null;
+    if (!$end) return true;
+    $now = $now ?? now_utc();
+    $endDt = new DateTimeImmutable((string)$end, new DateTimeZone('UTC'));
+    return $now < $endDt;
+}
+
+function campaign_status(array $settings, ?DateTimeImmutable $now = null): string {
+    $now = $now ?? now_utc();
+    if (empty($settings['is_active'])) return 'paused';
+    $end = $settings['end_at_utc'] ?? null;
+    if ($end) {
+        $endDt = new DateTimeImmutable((string)$end, new DateTimeZone('UTC'));
+        if ($now >= $endDt) return 'ended';
+    }
+    return 'active';
+}
+
+function format_min_spend(array $settings): string {
+    return inr_format_paise((int)($settings['min_spend_paise'] ?? 150000));
+}
+
+function minimum_label(array $settings): string {
+    return '₹' . format_min_spend($settings);
+}
+
+function banner_text(array $settings): string {
+    $tpl = (string)($settings['banner_text'] ?? 'Coupon eligible on shopping of {minimum} and above.');
+    $min = minimum_label($settings);
+    $tpl = str_replace('₹{minimum}', $min, $tpl);
+    return str_replace('{minimum}', $min, $tpl);
+}
+
+function settings_public_payload(array $settings, array $eligiblePrizes): array {
+    $total = 0;
+    foreach ($eligiblePrizes as $p) $total += (int)$p['weight'];
+    $prizes = [];
+    foreach ($eligiblePrizes as $p) {
+        $w = (int)$p['weight'];
+        $prizes[] = [
+            'id' => (int)$p['id'],
+            'label' => (string)$p['label'],
+            'details' => (string)$p['details'],
+            'color' => (string)$p['color'],
+            'weight' => $w,
+            'chance' => $total > 0 ? round(($w / $total) * 100, 2) : 0.0,
+        ];
+    }
+    return [
+        'brandName' => (string)$settings['brand_name'],
+        'tagline' => (string)$settings['tagline'],
+        'campaignId' => (string)$settings['campaign_id'],
+        'configRevision' => (int)$settings['config_revision'],
+        'isActive' => (bool)$settings['is_active'],
+        'status' => campaign_status($settings),
+        'endAtUtc' => $settings['end_at_utc'],
+        'endAtIst' => $settings['end_at_utc'] ? ist_display((string)$settings['end_at_utc'], 'd M Y, h:i A') : null,
+        'showCountdown' => (bool)$settings['show_countdown'],
+        'countdownLabel' => (string)$settings['countdown_label'],
+        'minSpendPaise' => (int)$settings['min_spend_paise'],
+        'minSpendLabel' => minimum_label($settings),
+        'couponValidityDays' => (int)$settings['coupon_validity_days'],
+        'soundEnabled' => (bool)$settings['sound_enabled'],
+        'prizes' => $prizes,
+        'serverNowUtc' => now_utc()->format(DATE_ATOM),
+    ];
+}
