@@ -117,7 +117,8 @@
 
   function resetDetails(clear){
     if (!clear) return;
-    nameInput.value = ''; phoneInput.value = ''; consentInput.checked = false;
+    nameInput.value = ''; phoneInput.value = ''; consentInput.checked = true;
+    updateConsentUI();
     detailsError.textContent = '';
   }
   function validateDetails(){
@@ -137,12 +138,11 @@
     return true;
   }
   function updateConsentUI(){
-    const has = (nameInput.value.trim() || phoneInput.value.trim());
-    $('consentWrap').style.display = has ? 'flex' : 'none';
-    const pw = $('publicWinnerWrap');
-    if (pw) pw.style.display = nameInput.value.trim() ? 'flex' : 'none';
-    if (!nameInput.value.trim() && $('publicWinnerInput')) $('publicWinnerInput').checked = false;
+    const label = $('continueSpinLabel');
+    if (label) label.textContent = (nameInput.value.trim() && consentInput.checked)
+      ? 'Spin & Share First Name' : 'Continue & Spin';
   }
+  if (consentInput) consentInput.addEventListener('change', updateConsentUI);
   if (nameInput) nameInput.addEventListener('input', updateConsentUI);
   if (phoneInput) phoneInput.addEventListener('input', function(){ phoneInput.value = (phoneInput.value.match(/\d/g)||[]).join('').slice(0,10); updateConsentUI(); });
   updateConsentUI();
@@ -268,7 +268,8 @@
 
         spinning = false; setBusy(false);
         showCoupon(result, false);
-        }
+        try { if (window.SANGITA_NOTIFY_WIN) window.SANGITA_NOTIFY_WIN(result.label || ''); } catch(e){}
+      }
     }
     requestAnimationFrame(frame);
   }
@@ -316,7 +317,7 @@
       body.set('name', nameInput.value.trim());
       body.set('phone', phoneInput.value.trim());
       body.set('consent', consentInput.checked ? '1':'0');
-      const pw = $('publicWinnerInput');
+      body.set('public_winner_consent', (consentInput.checked && nameInput.value.trim()) ? '1':'0');
     }
     setBusy(true);
     try {

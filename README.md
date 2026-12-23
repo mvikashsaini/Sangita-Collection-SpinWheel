@@ -24,7 +24,7 @@ Everything else should be denied direct web access (see `.htaccess` templates).
 ## Notes
 
 - Winner is selected only on the server; JS animates to the returned prize.
-- Multiple spins are allowed (no per-browser/per-phone limit).
+- One coupon per browser/campaign and per voluntarily supplied mobile/campaign.
 - Codes `SC-XXXX` use a 32-character alphabet; historical codes remain valid.
 - Deadline stops new spins; issued coupon expiry is immutable.
 - Admin changes affect new spins only; issued coupons keep a terms snapshot.

@@ -253,7 +253,11 @@ header("Content-Security-Policy: default-src 'self'; img-src 'self' data: blob:;
           <input id="consentInput" type="checkbox">
           <span>I agree that my details may be used for coupon verification and campaign administration.</span>
         </label>
-<div class="modal-actions">
+        <label class="consent" id="publicWinnerWrap" style="display:none">
+          <input id="publicWinnerInput" type="checkbox">
+          <span>Show my first name and reward in recent winner notifications (optional).</span>
+        </label>
+        <div class="modal-actions">
           <button type="button" class="btn-secondary" id="skipSpinBtn">Skip &amp; Spin</button>
           <button type="submit" class="btn-primary" id="continueSpinBtn"><span class="btn-glow" aria-hidden="true"></span><span>Continue &amp; Spin</span></button>
         </div>
@@ -305,5 +309,6 @@ header("Content-Security-Policy: default-src 'self'; img-src 'self' data: blob:;
     window.SANGITA_CSRF = <?= json_encode($publicCsrf, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
   </script>
   <script src="public/assets/js/app.js" defer></script>
+  <script src="public/assets/js/winner-notifications.js" defer></script>
 </body>
 </html>
