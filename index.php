@@ -13,8 +13,7 @@ $eligiblePrizes = get_prizes($pdo, true);
 $allPrizesForWheel = $eligiblePrizes; // only eligible shown on wheel
 $config = settings_public_payload($settings, $eligiblePrizes);
 $browserKey = get_or_create_browser_key();
-$existing = find_existing_spin($pdo, (string)$settings['campaign_id'], browser_key_hash($browserKey), null);
-$existingPayload = $existing ? public_spin_payload($existing, true) : null;
+$existingPayload = null;
 $canSpin = campaign_is_open($settings) && count($eligiblePrizes) > 0;
 $banner = banner_text($settings);
 $minLabel = minimum_label($settings);
@@ -37,6 +36,11 @@ $waRaw = preg_replace('/\D+/', '', (string)($social['whatsapp'] ?? '')) ?? '';
 $wa = (!empty($socialEnabled['whatsapp']) && $waRaw !== '') ? ('https://wa.me/' . $waRaw) : '';
 $review = social_link($social, $socialEnabled, 'review');
 $map = social_link($social, $socialEnabled, 'map');
+$callNumber = preg_replace('/[^\d+]/', '', (string)($settings['call_phone_number'] ?? '')) ?? '';
+$callNumberDigits = preg_replace('/\D+/', '', $callNumber) ?? '';
+$call = (!empty($settings['call_button_enabled']) && $callNumberDigits !== '') ? ('tel:' . (str_starts_with($callNumber, '+') ? '+' . $callNumberDigits : $callNumberDigits)) : '';
+$callLabel = clean_text((string)($settings['call_button_label'] ?? 'Call Us'), 40) ?: 'Call Us';
+$callDesc = clean_text((string)($settings['call_button_description'] ?? 'Talk to us'), 80) ?: 'Talk to us';
 $termsText = str_replace('{minimum}', $minLabel, (string)($settings['terms_text'] ?? ''));
 $privacyText = (string)($settings['privacy_text'] ?? '');
 $endAtUtc = $settings['end_at_utc'] ?? null;
@@ -131,7 +135,6 @@ header("Content-Security-Policy: default-src 'self'; img-src 'self' data: blob:;
       <div class="hero-meta">
         <div class="meta-pill"><span class="meta-label">Minimum purchase</span><span class="meta-value"><?= h($minLabel) ?></span></div>
         <div class="meta-pill"><span class="meta-label">Validity</span><span class="meta-value"><?= h((string)(int)$settings['coupon_validity_days']) ?> days</span></div>
-        <div class="meta-pill"><span class="meta-label">Limit</span><span class="meta-value">1 spin / browser</span></div>
       </div>
 
       <?php if ($showCountdown): ?>
@@ -148,8 +151,6 @@ header("Content-Security-Policy: default-src 'self'; img-src 'self' data: blob:;
       <?php endif; ?>
 
       <div class="hero-notes">
-        <p class="note-line"><span class="dot" aria-hidden="true"></span>One spin per browser and, if provided, per mobile number per campaign.</p>
-        <p class="note-line"><span class="dot" aria-hidden="true"></span>Prize chances and availability are shown before you spin.</p>
         <p class="note-line"><span class="dot" aria-hidden="true"></span>Coupon is redeemable in-store on eligible purchases only.</p>
       </div>
     </section>
@@ -159,9 +160,7 @@ header("Content-Security-Policy: default-src 'self'; img-src 'self' data: blob:;
         <div class="wheel-top">
           <p class="wheel-kicker">Sangita Rewards</p>
           <p class="wheel-status" id="wheelStatus">
-            <?php if ($existingPayload): ?>
-              You already have a coupon for this campaign.
-            <?php elseif (!$canSpin): ?>
+            <?php if (!$canSpin): ?>
               <?= $status === 'ended' ? 'This campaign has ended. Existing coupons remain valid until expiry.' : 'Spins are currently unavailable.' ?>
             <?php else: ?>
               Tap spin to reveal your reward.
@@ -175,7 +174,7 @@ header("Content-Security-Policy: default-src 'self'; img-src 'self' data: blob:;
           </div>
           <div class="wheel-shell">
             <canvas id="wheelCanvas" width="900" height="900" aria-label="Reward wheel showing available prize segments" role="img"></canvas>
-            <button id="spinHubBtn" class="wheel-hub" type="button" aria-label="Spin the wheel" <?= (!$canSpin && !$existingPayload) ? 'disabled' : '' ?>>
+            <button id="spinHubBtn" class="wheel-hub" type="button" aria-label="Spin the wheel" <?= (!$canSpin) ? 'disabled' : '' ?>>
               <span class="hub-top">SPIN</span>
               <span class="hub-sub">&amp; WIN</span>
             </button>
@@ -183,30 +182,11 @@ header("Content-Security-Policy: default-src 'self'; img-src 'self' data: blob:;
         </div>
 
         <div class="wheel-actions">
-          <button id="spinBtn" class="btn-primary" type="button" <?= (!$canSpin && !$existingPayload) ? 'disabled' : '' ?>>
+          <button id="spinBtn" class="btn-primary" type="button" <?= (!$canSpin) ? 'disabled' : '' ?>>
             <span class="btn-glow" aria-hidden="true"></span>
-            <span id="spinBtnLabel"><?= $existingPayload ? 'View Your Coupon' : (($canSpin ? (string)$settings['cta_label'] : 'Spins Closed')) ?></span>
+            <span id="spinBtnLabel"><?= ($canSpin ? (string)$settings['cta_label'] : 'Spins Closed') ?></span>
           </button>
           <p class="wheel-subnote">Eligible on shopping of <strong><?= h($minLabel) ?></strong> and above.</p>
-          <button id="oddsToggle" class="link-btn" type="button" aria-expanded="false" aria-controls="oddsPanel">View prize chances &amp; details</button>
-        </div>
-
-        <div id="oddsPanel" class="odds-panel" hidden>
-          <div class="odds-head">
-            <span>Prize</span><span>Effective chance</span>
-          </div>
-          <ul class="odds-list" id="oddsList">
-            <?php foreach ($config['prizes'] as $p): ?>
-              <li class="odds-item">
-                <span class="odds-name"><span class="odds-dot" style="--dot: <?= h((string)$p['color']) ?>"></span><?= h((string)$p['label']) ?></span>
-                <span class="odds-meta"><?= h(number_format((float)$p['chance'], 2)) ?>%</span>
-              </li>
-            <?php endforeach; ?>
-            <?php if (empty($config['prizes'])): ?>
-              <li class="odds-item"><span class="odds-name">No prizes currently available.</span><span class="odds-meta">—</span></li>
-            <?php endif; ?>
-          </ul>
-          <p class="odds-foot">Chances shown are based on current prize availability and may change if stock or campaign settings change before a spin is issued.</p>
         </div>
       </div>
     </section>
@@ -223,6 +203,7 @@ header("Content-Security-Policy: default-src 'self'; img-src 'self' data: blob:;
       <?php if ($wa): ?><a class="social-card" href="<?= h($wa) ?>" target="_blank" rel="noopener noreferrer"><span class="social-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M12 2a10 10 0 00-8.66 15l-1.2 4.39 4.5-1.18A10 10 0 1012 2zm0 18.2a8.2 8.2 0 01-4.18-1.14l-.3-.18-2.67.7.71-2.6-.2-.31A8.2 8.2 0 1112 20.2zm4.5-6.14c-.25-.12-1.46-.72-1.69-.8-.23-.09-.4-.13-.56.12-.17.25-.65.8-.8.96-.14.16-.29.18-.54.06-.25-.12-1.04-.38-1.98-1.22-.73-.65-1.23-1.46-1.37-1.71-.15-.25-.02-.38.1-.5.11-.11.25-.29.37-.43.12-.14.17-.25.25-.42.08-.16.04-.31-.02-.43-.06-.12-.56-1.35-.77-1.85-.2-.48-.41-.41-.56-.42h-.48c-.16 0-.43.06-.66.31-.23.25-.86.84-.86 2.05s.88 2.37 1 2.53c.12.17 1.73 2.64 4.2 3.71.59.25 1.04.4 1.4.51.59.19 1.12.16 1.54.1.47-.07 1.46-.6 1.66-1.17.21-.58.21-1.07.15-1.17-.06-.1-.23-.16-.48-.28z"/></svg></span><span class="social-name">WhatsApp</span><span class="social-handle">Message us</span></a><?php endif; ?>
       <?php if ($review): ?><a class="social-card" href="<?= h($review) ?>" target="_blank" rel="noopener noreferrer"><span class="social-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><path d="M12 2.8l2.95 5.98 6.6.96-4.78 4.66 1.13 6.58L12 17.87 6.1 20.98l1.13-6.58L2.45 9.74l6.6-.96L12 2.8z"/></svg></span><span class="social-name">Google Review</span><span class="social-handle">Share your experience</span></a><?php endif; ?>
       <?php if ($map): ?><a class="social-card" href="<?= h($map) ?>" target="_blank" rel="noopener noreferrer"><span class="social-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 21s-7-6.2-7-11a7 7 0 1114 0c0 4.8-7 11-7 11z"/><circle cx="12" cy="10" r="2.8"/></svg></span><span class="social-name">Find Us</span><span class="social-handle">Open in Maps</span></a><?php endif; ?>
+      <?php if ($call): ?><a class="social-card" href="<?= h($call) ?>"><span class="social-icon" aria-hidden="true"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M22 16.9v3a2 2 0 01-2.18 2 19.8 19.8 0 01-8.63-3.07A19.5 19.5 0 013.17 10.8 19.8 19.8 0 01.11 2.14 2 2 0 012.1.04h3a2 2 0 012 1.72c.13 1 .37 1.98.72 2.92a2 2 0 01-.45 2.11L6.1 8.06a16 16 0 006.84 6.84l1.27-1.27a2 2 0 012.11-.45c.94.35 1.92.59 2.92.72a2 2 0 011.72 2z"/></svg></span><span class="social-name"><?= h($callLabel) ?></span><span class="social-handle"><?= h($callDesc) ?></span></a><?php endif; ?>
     </div>
     <?php if ($review): ?><p class="review-note">Reviews are always optional and never affect rewards or eligibility.</p><?php endif; ?>
   </section>
@@ -272,12 +253,16 @@ header("Content-Security-Policy: default-src 'self'; img-src 'self' data: blob:;
           <input id="consentInput" type="checkbox">
           <span>I agree that my details may be used for coupon verification and campaign administration.</span>
         </label>
+        <label class="consent" id="publicWinnerWrap" style="display:none">
+          <input id="publicWinnerInput" type="checkbox">
+          <span>Show my first name and reward in recent winner notifications (optional).</span>
+        </label>
         <div class="modal-actions">
           <button type="button" class="btn-secondary" id="skipSpinBtn">Skip &amp; Spin</button>
           <button type="submit" class="btn-primary" id="continueSpinBtn"><span class="btn-glow" aria-hidden="true"></span><span>Continue &amp; Spin</span></button>
         </div>
       </form>
-      <p class="modal-footnote">No OTP. No purchase required to spin. One spin per browser/campaign.</p>
+      <p class="modal-footnote">No OTP. No purchase required to spin. Reward subject to availability and store verification.</p>
     </div>
   </div>
 
@@ -306,9 +291,11 @@ header("Content-Security-Policy: default-src 'self'; img-src 'self' data: blob:;
         <p class="coupon-store" id="couponStore"><?= h((string)$settings['store_address']) ?></p>
       </div>
       <p class="result-note" id="resultNote">Show this coupon at the store before billing. One-time use on eligible purchases.</p>
+      <p class="coupon-countdown" id="couponCountdown" aria-live="polite"></p>
       <div class="modal-actions result-actions">
         <button type="button" class="btn-secondary" id="copyCodeBtn">Copy Code</button>
         <button type="button" class="btn-primary" id="downloadCouponBtn"><span class="btn-glow" aria-hidden="true"></span><span>Save Coupon</span></button>
+        <?php if ($call): ?><a class="btn-secondary" id="callStoreBtn" href="<?= h($call) ?>">Call Us</a><?php endif; ?>
       </div>
       <p class="copy-feedback" id="copyFeedback" aria-live="polite"></p>
     </div>
@@ -322,5 +309,6 @@ header("Content-Security-Policy: default-src 'self'; img-src 'self' data: blob:;
     window.SANGITA_CSRF = <?= json_encode($publicCsrf, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
   </script>
   <script src="public/assets/js/app.js" defer></script>
+  <script src="public/assets/js/winner-notifications.js" defer></script>
 </body>
 </html>

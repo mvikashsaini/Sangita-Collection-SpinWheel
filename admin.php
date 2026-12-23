@@ -54,7 +54,7 @@ if (!admin_logged_in()) {
 admin_touch();
 $settings = load_settings($pdo);
 $tab = (string)($_GET['tab'] ?? 'overview');
-$allowedTabs = ['overview','campaign','prizes','settings','content','social','redeem','customers','security','reports'];
+$allowedTabs = ['overview','campaign','prizes','settings','content','social','notifications','redeem','customers','security','reports'];
 if (!in_array($tab, $allowedTabs, true)) $tab = 'overview';
 
 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
@@ -127,25 +127,41 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 $stmt = $pdo->prepare('UPDATE prizes SET weight=? WHERE id=?');
                 foreach ($weights as $id => $value) {
                     $v = trim((string)$value);
+                    if ($v === '') $v = '0';
                     if (!preg_match('/^\d{1,5}(?:\.\d{1,2})?$/', $v)) { $pdo->rollBack(); throw new RuntimeException('Weights must be between 0 and 100 with at most 2 decimals.'); }
                     $bp = (int)round(((float)$v) * 100);
                     if ($bp > 10000) { $pdo->rollBack(); throw new RuntimeException('A weight cannot exceed 100%.'); }
                     $sum += $bp;
                     $stmt->execute([$bp, (int)$id]);
                 }
-                if ($sum !== 10000) { $pdo->rollBack(); throw new RuntimeException('Weights must total exactly 100.00%. Current total: ' . number_format($sum/100,2) . '%.'); }
+                $hasAny = false;
+                foreach ($weights as $id => $value) { if ((float)$value > 0) { $hasAny = true; break; } }
+                if (!$hasAny) { $pdo->rollBack(); throw new RuntimeException('At least one prize must have weight greater than 0%.'); }
+                if ($sum !== 10000) { $pdo->rollBack(); throw new RuntimeException('Weights must total exactly 100.00%. Current total: ' . number_format($sum/100,2) . '%. (0% is allowed for individual prizes)'); }
                 $pdo->commit();
                 bump_revision($settings);
                 $flash = 'Probability weights saved (100.00%).';
             } elseif ($action === 'coupon_settings') {
-                $days = (int)($_POST['coupon_validity_days'] ?? 7);
-                if ($days < 1 || $days > 365) throw new RuntimeException('Coupon validity must be between 1 and 365 days.');
                 $min = money_paise_from_rupees((string)($_POST['min_spend'] ?? '1500'));
                 if ($min < 0) throw new RuntimeException('Invalid minimum.');
-                $settings['coupon_validity_days'] = $days;
+                $v = (int)($_POST['coupon_validity_value'] ?? 24);
+                $u = (string)($_POST['coupon_validity_unit'] ?? 'hours');
+                if (!in_array($u, ['minutes','hours','days'], true)) $u = 'hours';
+                $max = $u === 'minutes' ? 525600 : ($u === 'hours' ? 8760 : 365);
+                if ($v < 1 || $v > $max) throw new RuntimeException('Coupon validity is out of range.');
                 $settings['min_spend_paise'] = $min;
+                $settings['coupon_validity_value'] = $v;
+                $settings['coupon_validity_unit'] = $u;
+                $settings['coupon_validity_days'] = max(1, (int)ceil(coupon_validity_seconds(array_merge($settings, ['coupon_validity_value'=>$v,'coupon_validity_unit'=>$u]))/86400));
+                $settings['show_coupon_countdown'] = !empty($_POST['show_coupon_countdown']);
+                $settings['default_browser_spin_limit'] = max(0, (int)($_POST['default_browser_spin_limit'] ?? 1));
+                $settings['auto_spin_after_expiry'] = !empty($_POST['auto_spin_after_expiry']);
+                $settings['auto_spin_after_redemption'] = !empty($_POST['auto_spin_after_redemption']);
+                $settings['max_active_coupons'] = max(1, (int)($_POST['max_active_coupons'] ?? 1));
+                $settings['allow_admin_extra_spins'] = !empty($_POST['allow_admin_extra_spins']);
+                $settings['extra_spins_bypass_active_limit'] = !empty($_POST['extra_spins_bypass_active_limit']);
                 bump_revision($settings);
-                $flash = 'Coupon settings saved. Previously issued coupons are unchanged.';
+                $flash = 'Coupon/spin settings saved. Previously issued coupons are unchanged.';
             } elseif ($action === 'website') {
                 $fields = ['brand_name','tagline','hero_eyebrow','hero_headline','hero_subtitle','cta_label','cta_label','store_address','store_phone','footer_note','seo_title','seo_description'];
                 foreach ($fields as $f) {
@@ -181,7 +197,69 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 }
                 $settings['social'] = $social; $settings['social_enabled'] = $enabled;
                 $settings['sound_enabled'] = !empty($_POST['sound_enabled']);
-                $flash = 'Social links and sound settings saved.';
+                $settings['call_button_enabled'] = !empty($_POST['call_button_enabled']);
+                $settings['call_phone_number'] = clean_text((string)($_POST['call_phone_number'] ?? ''), 30);
+                $settings['call_button_label'] = clean_text((string)($_POST['call_button_label'] ?? 'Call Us'), 40) ?: 'Call Us';
+                $settings['call_button_description'] = clean_text((string)($_POST['call_button_description'] ?? 'Talk to us'), 80) ?: 'Talk to us';
+                $flash = 'Social/contact links and sound settings saved.';
+            } elseif ($action === 'notifications') {
+                $settings['winner_notifications_enabled'] = !empty($_POST['winner_notifications_enabled']);
+                $src = (string)($_POST['winner_notifications_source'] ?? 'both');
+                $settings['winner_notifications_source'] = in_array($src,['real','preview','both'],true) ? $src : 'both';
+                $settings['winner_notifications_first_delay_seconds'] = min(60,max(3,(int)($_POST['winner_notifications_first_delay_seconds'] ?? 8)));
+                $settings['winner_notifications_interval_seconds'] = min(120,max(8,(int)($_POST['winner_notifications_interval_seconds'] ?? 15)));
+                $settings['winner_notifications_duration_seconds'] = min(10,max(3,(int)($_POST['winner_notifications_duration_seconds'] ?? 5)));
+                $pos = (string)($_POST['winner_notifications_position'] ?? 'bottom-center');
+                $settings['winner_notifications_position'] = in_array($pos,['bottom-center','bottom-left','bottom-right'],true) ? $pos : 'bottom-center';
+                $settings['winner_notifications_real_max_age_hours'] = min(168,max(1,(int)($_POST['winner_notifications_real_max_age_hours'] ?? 24)));
+                $settings['winner_notifications_poll_seconds'] = min(120,max(15,(int)($_POST['winner_notifications_poll_seconds'] ?? 30)));
+                $settings['winner_notifications_batch_size'] = min(50,max(1,(int)($_POST['winner_notifications_batch_size'] ?? 20)));
+                $flash = 'Winner notification settings saved.';
+            } elseif ($action === 'notification_preview_add') {
+                $pid = (int)($_POST['prize_id'] ?? 0);
+                $msg = clean_text($_POST['message'] ?? '', 180);
+                $order = (int)($_POST['display_order'] ?? 0);
+                $active = !empty($_POST['is_active']) ? 1 : 0;
+                $stmt = $pdo->prepare('INSERT INTO winner_notification_previews (prize_id,message,is_active,display_order,created_at,updated_at) VALUES (?,?,?,?,?,?)');
+                $now = now_utc_sql();
+                $stmt->execute([$pid>0?$pid:null,$msg,$active,$order,$now,$now]);
+                $flash = 'Preview reward added.';
+            } elseif ($action === 'notification_preview_delete') {
+                $id = (int)($_POST['id'] ?? 0);
+                $stmt = $pdo->prepare('UPDATE winner_notification_previews SET deleted_at=?, is_active=0, updated_at=? WHERE id=?');
+                $now = now_utc_sql();
+                $stmt->execute([$now,$now,$id]);
+                $flash = 'Preview removed.';
+            } elseif ($action === 'notification_preview_bulk') {
+                $raw = (string)($_POST['bulk_lines'] ?? '');
+                $lines = preg_split('/\r\n|\r|\n/', $raw) ?: [];
+                $added = 0; $now = now_utc_sql();
+                $prizeRows = get_prizes($pdo);
+                $byLabel = [];
+                foreach ($prizeRows as $pr) { $byLabel[mb_strtolower(trim((string)$pr['label']))] = (int)$pr['id']; }
+                $stmt = $pdo->prepare('INSERT INTO winner_notification_previews (prize_id,message,is_active,display_order,created_at,updated_at) VALUES (?,?,?,?,?,?)');
+                foreach ($lines as $line) {
+                    $line = trim($line);
+                    if ($line === '' || str_starts_with($line, '#')) continue;
+                    $parts = array_map('trim', explode('|', $line, 2));
+                    $label = $parts[0] ?? '';
+                    $msg = clean_text($parts[1] ?? 'Example reward ? Terms apply', 180);
+                    $pid = $byLabel[mb_strtolower($label)] ?? 0;
+                    if ($pid <= 0) continue;
+                    $stmt->execute([$pid, $msg, 1, $added, $now, $now]);
+                    $added++;
+                }
+                $flash = 'Bulk previews added: ' . $added . '. (Lines must be: PrizeLabel | Message)';
+            } elseif ($action === 'notification_real_hide') {
+                $id = (int)($_POST['id'] ?? 0);
+                $stmt = $pdo->prepare('UPDATE spins SET public_winner_hidden_at=? WHERE id=?');
+                $stmt->execute([now_utc_sql(), $id]);
+                $flash = 'Real winner notification hidden.';
+            } elseif ($action === 'notification_real_unhide') {
+                $id = (int)($_POST['id'] ?? 0);
+                $stmt = $pdo->prepare('UPDATE spins SET public_winner_hidden_at=NULL WHERE id=?');
+                $stmt->execute([$id]);
+                $flash = 'Real winner notification restored (only if consent still valid).';
             } elseif ($action === 'redeem') {
                 $code = strtoupper(trim((string)($_POST['code'] ?? '')));
                 if (!preg_match('/^SC-[A-Z0-9-]{4,24}$/', $code)) throw new RuntimeException('Enter a valid coupon code.');
@@ -268,8 +346,9 @@ header("Content-Security-Policy: default-src 'self'; img-src 'self' data:; style
     <a href="?tab=prizes" <?= $tab==='prizes'?'class="active"':'' ?>>Wheel &amp; Prizes</a>
     <a href="?tab=settings" <?= $tab==='settings'?'class="active"':'' ?>>Coupon &amp; Website</a>
     <a href="?tab=content" <?= $tab==='content'?'class="active"':'' ?>>Banner &amp; Terms</a>
-    <a href="?tab=social" <?= $tab==='social'?'class="active"':'' ?>>Social &amp; Sound</a>
-    <a href="?tab=redeem" <?= $tab==='redeem'?'class="active"':'' ?>>Verify / Redeem</a>
+      <a href="?tab=social" <?= $tab==='social'?'class="active"':'' ?>>Social &amp; Sound</a>
+      <a href="?tab=notifications" <?= $tab==='notifications'?'class="active"':'' ?>>Winner Notifications</a>
+      <a href="?tab=redeem" <?= $tab==='redeem'?'class="active"':'' ?>>Verify / Redeem</a>
     <a href="?tab=customers" <?= $tab==='customers'?'class="active"':'' ?>>Customers</a>
     <a href="?tab=reports" <?= $tab==='reports'?'class="active"':'' ?>>Reports</a>
     <a href="?tab=security" <?= $tab==='security'?'class="active"':'' ?>>Security</a>
@@ -341,17 +420,25 @@ header("Content-Security-Policy: default-src 'self'; img-src 'self' data:; style
 <div class="odds-row"><span class="swatch" style="background:<?= h((string)$p['color']) ?>"></span><span><?= h((string)$p['label']) ?></span><strong><?= $eligible ? number_format($pct,2).'%' : '0.00%' ?></strong></div>
 <?php endforeach; if (!$prizes): ?><p class="muted">No prizes available.</p><?php endif; ?></div>
 <p class="muted small">Effective chances normalize automatically when a prize is disabled, sold out, or has zero weight. Exact editor below requires all entries to total 100.00%.</p></section>
-<section class="panel"><div class="panel-head"><h2>Exact probability editor</h2><span class="muted">Enter percentages; total must be 100.00%</span></div>
+<section class="panel"><div class="panel-head"><h2>Exact probability editor</h2><span class="muted">Enter percentages; total must be 100.00% (individual prizes can be 0%)</span></div>
 <form method="post" id="weightsForm"><?= csrf_field('admin') ?><input type="hidden" name="action" value="weights"><input type="hidden" name="config_revision" value="<?= (int)$settings['config_revision'] ?>">
 <div class="weights-grid"><?php foreach ($prizes as $p): ?><label><?= h((string)$p['label']) ?><input type="number" name="weights[<?= (int)$p['id'] ?>]" min="0" max="100" step="0.01" value="<?= number_format((int)$p['weight']/100,2) ?>" data-weight></label><?php endforeach; ?></div>
 <p class="weight-total" id="weightTotal">Total: 0.00%</p><div class="form-actions"><button class="primary" type="submit">Save exact weights</button></div></form></section>
 <?php endif; ?>
 
 <?php if ($tab === 'settings'): ?>
-<section class="panel"><div class="panel-head"><h2>Coupon settings</h2><span class="muted">Format fixed: SC-XXXX</span></div><form method="post" class="form-grid"><?= csrf_field('admin') ?><input type="hidden" name="action" value="coupon_settings"><input type="hidden" name="config_revision" value="<?= (int)$settings['config_revision'] ?>">
-<label>Minimum eligible purchase (₹)<input name="min_spend" inputmode="decimal" value="<?= h(rupees_from_paise((int)$settings['min_spend_paise'])) ?>" required></label>
-<label>Coupon validity (1–365 days)<input type="number" name="coupon_validity_days" min="1" max="365" value="<?= (int)$settings['coupon_validity_days'] ?>" required></label>
-<div class="form-actions full"><button class="primary" type="submit">Save coupon settings</button></div></form></section>
+<section class="panel"><div class="panel-head"><h2>Coupon &amp; spin settings</h2><span class="muted">New values apply to future coupons only</span></div><form method="post" class="form-grid"><?= csrf_field('admin') ?><input type="hidden" name="action" value="coupon_settings"><input type="hidden" name="config_revision" value="<?= (int)$settings['config_revision'] ?>">
+<label>Minimum eligible purchase (?)<input name="min_spend" inputmode="decimal" value="<?= h(rupees_from_paise((int)$settings['min_spend_paise'])) ?>" required></label>
+<label>Coupon validity value<input type="number" name="coupon_validity_value" min="1" value="<?= (int)($settings['coupon_validity_value'] ?? 24) ?>" required></label>
+<label>Coupon validity unit<select name="coupon_validity_unit"><option value="minutes" <?= ($settings['coupon_validity_unit']??'hours')==='minutes'?'selected':'' ?>>Minutes</option><option value="hours" <?= ($settings['coupon_validity_unit']??'hours')==='hours'?'selected':'' ?>>Hours</option><option value="days" <?= ($settings['coupon_validity_unit']??'hours')==='days'?'selected':'' ?>>Days</option></select></label>
+<label>Default browser spin allowance (new participants)<input type="number" name="default_browser_spin_limit" min="0" max="100" value="<?= (int)($settings['default_browser_spin_limit'] ?? 1) ?>"></label>
+<label>Normal active coupon limit<input type="number" name="max_active_coupons" min="1" max="100" value="<?= (int)($settings['max_active_coupons'] ?? 1) ?>"></label>
+<label class="check"><input type="checkbox" name="show_coupon_countdown" value="1" <?= !empty($settings['show_coupon_countdown'])?'checked':'' ?>> Show coupon countdown to customer</label>
+<label class="check"><input type="checkbox" name="auto_spin_after_expiry" value="1" <?= !empty($settings['auto_spin_after_expiry'])?'checked':'' ?>> Auto-allow normal spin after expiry (policy)</label>
+<label class="check"><input type="checkbox" name="auto_spin_after_redemption" value="1" <?= !empty($settings['auto_spin_after_redemption'])?'checked':'' ?>> Auto-allow normal spin after redemption (policy)</label>
+<label class="check"><input type="checkbox" name="allow_admin_extra_spins" value="1" <?= !empty($settings['allow_admin_extra_spins'])?'checked':'' ?>> Allow admin extra spin grants (policy)</label>
+<label class="check"><input type="checkbox" name="extra_spins_bypass_active_limit" value="1" <?= !empty($settings['extra_spins_bypass_active_limit'])?'checked':'' ?>> Extra spins may bypass active-coupon limit (policy)</label>
+<div class="form-actions full"><button class="primary" type="submit">Save coupon/spin settings</button></div></form></section>
 <section class="panel"><div class="panel-head"><h2>Website editor</h2><a href="index.php" target="_blank" rel="noopener" class="link">Preview public site</a></div><form method="post" class="form-grid"><?= csrf_field('admin') ?><input type="hidden" name="action" value="website"><input type="hidden" name="config_revision" value="<?= (int)$settings['config_revision'] ?>">
 <?php
 $webFields = [
@@ -379,14 +466,62 @@ foreach ($webFields as $k=>$label): ?>
 <?php endif; ?>
 
 <?php if ($tab === 'social'): ?>
-<section class="panel"><div class="panel-head"><h2>Social links &amp; sound</h2><span class="muted">Blank links are hidden publicly</span></div><form method="post" class="form-grid"><?= csrf_field('admin') ?><input type="hidden" name="action" value="social">
+<section class="panel"><div class="panel-head"><h2>Social, contact &amp; sound</h2><span class="muted">Blank links are hidden publicly</span></div><form method="post" class="form-grid"><?= csrf_field('admin') ?><input type="hidden" name="action" value="social">
 <?php
 $labels=['instagram'=>'Instagram URL','facebook'=>'Facebook URL','whatsapp'=>'WhatsApp number (with country code)','review'=>'Google Review URL','map'=>'Google Maps URL'];
 foreach ($labels as $k=>$label): ?>
 <label class="full"><?= h($label) ?><input name="social_<?= h($k) ?>" value="<?= h((string)($settings['social'][$k] ?? '')) ?>" placeholder="<?= $k==='whatsapp'?'919876543210':'https://...' ?>"><span class="check"><input type="checkbox" name="social_enabled_<?= h($k) ?>" value="1" <?= !empty($settings['social_enabled'][$k])?'checked':'' ?>> Visible</span></label>
 <?php endforeach; ?>
+<label>Call Us phone (with country code)<input name="call_phone_number" value="<?= h((string)($settings['call_phone_number'] ?? '')) ?>" placeholder="+919876543210"></label>
+<label>Call Us label<input name="call_button_label" value="<?= h((string)($settings['call_button_label'] ?? 'Call Us')) ?>"></label>
+<label class="full">Call Us description<input name="call_button_description" value="<?= h((string)($settings['call_button_description'] ?? 'Talk to us')) ?>"></label>
+<label class="check"><input type="checkbox" name="call_button_enabled" value="1" <?= !empty($settings['call_button_enabled'])?'checked':'' ?>> Show Call Us button</label>
 <label class="check full"><input type="checkbox" name="sound_enabled" value="1" <?= !empty($settings['sound_enabled'])?'checked':'' ?>> Allow visitor sound effects (visitor can still mute)</label>
 <div class="form-actions full"><button class="primary" type="submit">Save links &amp; sound</button></div></form></section>
+<?php endif; ?>
+
+<?php if ($tab === 'notifications'): ?>
+<section class="panel"><div class="panel-head"><h2>Winner notifications</h2><span class="muted">Shows real consented winners and/or labeled reward previews</span></div>
+<form method="post" class="form-grid"><?= csrf_field('admin') ?><input type="hidden" name="action" value="notifications"><input type="hidden" name="config_revision" value="<?= (int)$settings['config_revision'] ?>">
+<label class="check"><input type="checkbox" name="winner_notifications_enabled" value="1" <?= !empty($settings['winner_notifications_enabled'])?'checked':'' ?>> Enable notifications</label>
+<label>Source<select name="winner_notifications_source"><?php foreach(['both'=>'Real + Preview','real'=>'Real only','preview'=>'Preview only'] as $k=>$v): ?><option value="<?=h($k)?>" <?= ($settings['winner_notifications_source']??'both')===$k?'selected':'' ?>><?=h($v)?></option><?php endforeach; ?></select></label>
+<label>Position<select name="winner_notifications_position"><?php foreach(['bottom-center'=>'Bottom center','bottom-left'=>'Bottom left','bottom-right'=>'Bottom right'] as $k=>$v): ?><option value="<?=h($k)?>" <?= ($settings['winner_notifications_position']??'bottom-center')===$k?'selected':'' ?>><?=h($v)?></option><?php endforeach; ?></select></label>
+<label>First delay (seconds)<input type="number" name="winner_notifications_first_delay_seconds" min="3" max="60" value="<?= (int)($settings['winner_notifications_first_delay_seconds']??8) ?>"></label>
+<label>Interval (seconds)<input type="number" name="winner_notifications_interval_seconds" min="8" max="120" value="<?= (int)($settings['winner_notifications_interval_seconds']??15) ?>"></label>
+<label>Duration (seconds)<input type="number" name="winner_notifications_duration_seconds" min="3" max="10" value="<?= (int)($settings['winner_notifications_duration_seconds']??5) ?>"></label>
+<label>Real winner max age (hours)<input type="number" name="winner_notifications_real_max_age_hours" min="1" max="168" value="<?= (int)($settings['winner_notifications_real_max_age_hours']??24) ?>"></label>
+<label>Poll seconds<input type="number" name="winner_notifications_poll_seconds" min="15" max="120" value="<?= (int)($settings['winner_notifications_poll_seconds']??30) ?>"></label>
+<label>Batch size<input type="number" name="winner_notifications_batch_size" min="1" max="50" value="<?= (int)($settings['winner_notifications_batch_size']??20) ?>"></label>
+<div class="form-actions full"><button class="primary" type="submit">Save notification settings</button></div></form></section>
+
+<section class="panel"><div class="panel-head"><h2>Promotional reward previews</h2><span class="muted">Always labeled "Reward Preview" publicly</span></div>
+<form method="post" class="form-grid"><?= csrf_field('admin') ?><input type="hidden" name="action" value="notification_preview_add">
+<label>Prize<select name="prize_id"><option value="0">Select prize</option><?php foreach($prizes as $pr): ?><option value="<?= (int)$pr['id'] ?>"><?= h((string)$pr['label']) ?></option><?php endforeach; ?></select></label>
+<label>Message (optional)<input name="message" maxlength="180" placeholder="Explore this example reward"></label>
+<label>Display order<input type="number" name="display_order" value="0"></label>
+<label class="check"><input type="checkbox" name="is_active" value="1" checked> Active</label>
+<div class="form-actions full"><button class="primary" type="submit">Add preview</button></div></form>
+<form method="post" class="stack-form" style="margin-top:14px"><?= csrf_field('admin') ?><input type="hidden" name="action" value="notification_preview_bulk">
+<label>Bulk add (one per line: <code>PrizeLabel | Message</code>)<textarea name="bulk_lines" rows="5" placeholder="20% OFF | Example reward ? Terms apply&#10;10% OFF | Example reward ? Terms apply"></textarea></label>
+<div class="form-actions"><button class="primary" type="submit">Bulk add previews</button></div></form>
+<div class="table-scroll" style="margin-top:12px"><table><thead><tr><th>Prize</th><th>Message</th><th>Order</th><th>Active</th><th>Action</th></tr></thead><tbody>
+<?php
+$previews=[]; try { $previews = $pdo->query("SELECT p.*, COALESCE(pr.label,'(deleted prize)') prize_label FROM winner_notification_previews p LEFT JOIN prizes pr ON pr.id=p.prize_id WHERE p.deleted_at IS NULL ORDER BY p.display_order ASC, p.id DESC")->fetchAll(); } catch(Throwable $e) { $previews=[]; }
+foreach($previews as $pv): ?>
+<tr><td><?= h((string)$pv['prize_label']) ?></td><td><?= h((string)($pv['message']??'')) ?></td><td><?= (int)$pv['display_order'] ?></td><td><?= ((int)$pv['is_active']===1?'Yes':'No') ?></td>
+<td><form method="post" style="display:inline"><?= csrf_field('admin') ?><input type="hidden" name="action" value="notification_preview_delete"><input type="hidden" name="id" value="<?= (int)$pv['id'] ?>"><button class="small-btn danger" type="submit">Remove</button></form></td></tr>
+<?php endforeach; if(!$previews): ?><tr><td colspan="5" class="empty">No previews. Run migration first if table missing.</td></tr><?php endif; ?>
+</tbody></table></div></section>
+
+<section class="panel"><div class="panel-head"><h2>Real winner notifications (consented)</h2><span class="muted">Only entries with explicit consent and name</span></div>
+<div class="table-scroll"><table><thead><tr><th>Name</th><th>Prize</th><th>Won at</th><th>Status</th><th>Action</th></tr></thead><tbody>
+<?php
+$real=[]; try { $real = $pdo->query("SELECT id, public_winner_name, prize_label, created_at, public_winner_hidden_at, public_winner_withdrawn_at FROM spins WHERE public_winner_consent=1 AND public_winner_name IS NOT NULL AND public_winner_name<>'' ORDER BY created_at DESC LIMIT 100")->fetchAll(); } catch(Throwable $e) { $real=[]; }
+foreach($real as $rw): $hidden=!empty($rw['public_winner_hidden_at']); $wd=!empty($rw['public_winner_withdrawn_at']); ?>
+<tr><td><?= h((string)$rw['public_winner_name']) ?></td><td><?= h((string)$rw['prize_label']) ?></td><td><?= h(ist_display((string)$rw['created_at'])) ?></td><td><?= $wd?'Withdrawn':($hidden?'Hidden':'Eligible') ?></td>
+<td><?php if(!$wd): ?><form method="post" style="display:inline"><?= csrf_field('admin') ?><input type="hidden" name="id" value="<?= (int)$rw['id'] ?>"><input type="hidden" name="action" value="<?= $hidden?'notification_real_unhide':'notification_real_hide' ?>"><button class="small-btn" type="submit"><?= $hidden?'Restore':'Hide' ?></button></form><?php endif; ?></td></tr>
+<?php endforeach; if(!$real): ?><tr><td colspan="5" class="empty">No consented real winner entries yet (or migration not applied).</td></tr><?php endif; ?>
+</tbody></table></div></section>
 <?php endif; ?>
 
 <?php if ($tab === 'redeem'): ?>
