@@ -68,22 +68,56 @@ function spin_status(array $row): string {
     return 'valid';
 }
 
+function participant_spin_counts(PDO $pdo, string $campaign, string $browserHash): array {
+    $stmt = $pdo->prepare('SELECT redeemed_at, expires_at FROM spins WHERE campaign = ? AND browser_key_hash = ?');
+    $stmt->execute([$campaign, $browserHash]);
+    $rows = $stmt->fetchAll();
+    $now = now_utc();
+    $total = count($rows); $active = 0; $redeemed = 0; $expired = 0;
+    foreach ($rows as $r) {
+        if (!empty($r['redeemed_at'])) { $redeemed++; continue; }
+        $exp = new DateTimeImmutable((string)$r['expires_at'], new DateTimeZone('UTC'));
+        if ($now >= $exp) { $expired++; } else { $active++; }
+    }
+    return ['total'=>$total,'active'=>$active,'redeemed'=>$redeemed,'expired'=>$expired];
+}
+
+function spin_eligibility(array $settings, array $counts): array {
+    $limit = (int)($settings['default_browser_spin_limit'] ?? 1); // 0 = unlimited
+    $maxActive = max(1, (int)($settings['max_active_coupons'] ?? 1));
+    $autoExpiry = !empty($settings['auto_spin_after_expiry']);
+    $autoRedeem = !empty($settings['auto_spin_after_redemption']);
+
+    if ($counts['active'] >= $maxActive) {
+        return ['ok'=>false,'reason'=>'active_coupon','message'=>'You already have an active coupon. Use it or wait for it to expire.'];
+    }
+    $used = $counts['total'];
+    if ($limit > 0) {
+        // allowance: base limit plus renewals earned from completed coupons (if enabled)
+        $renewals = 0;
+        if ($autoExpiry) $renewals += $counts['expired'];
+        if ($autoRedeem) $renewals += $counts['redeemed'];
+        // don't double-count: a coupon is either expired or redeemed
+        $allowance = $limit + $renewals;
+        // but never allow more than one pending "extra" beyond completed cycles; cap at total+1 safety
+        if ($used >= $allowance) {
+            return ['ok'=>false,'reason'=>'limit_reached','message'=>'You have used your available spin for now. Please redeem or wait for your coupon to expire.'];
+        }
+    }
+    return ['ok'=>true,'reason'=>'ok','message'=>''];
+}
+
 function public_spin_payload(array $row, bool $existing = false): array {
     return [
         'ok' => true,
         'existing' => $existing,
-        'id' => (int)$row['id'],
-        'winnerId' => isset($row['prize_id']) ? (int)$row['prize_id'] : null,
-        'prizeId' => isset($row['prize_id']) ? (int)$row['prize_id'] : null,
         'code' => (string)$row['code'],
         'label' => (string)$row['prize_label'],
         'details' => (string)$row['prize_details'],
-        'minSpend' => (int)$row['min_spend_paise'],
         'minSpendLabel' => '₹' . inr_format_paise((int)$row['min_spend_paise']),
         'createdAtUtc' => (string)$row['created_at'],
         'expiresAtUtc' => (string)$row['expires_at'],
         'expiresAtIst' => ist_display((string)$row['expires_at'], 'd M Y, h:i A'),
-        'redeemedAtUtc' => $row['redeemed_at'] ?? null,
         'status' => spin_status($row),
     ];
 }

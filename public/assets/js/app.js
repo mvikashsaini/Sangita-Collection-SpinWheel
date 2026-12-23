@@ -1,7 +1,7 @@
 (function(){
   'use strict';
   const cfg = window.SANGITA_CONFIG || {};
-  const existing = window.SANGITA_EXISTING || null;
+  let existing = window.SANGITA_EXISTING || null;
   const csrf = window.SANGITA_CSRF || '';
   const prizes = Array.isArray(cfg.prizes) ? cfg.prizes : [];
   const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -10,7 +10,7 @@
   const spinBtn = $('spinBtn'), spinHubBtn = $('spinHubBtn'), spinLabel = $('spinBtnLabel');
   const detailsModal = $('detailsModal'), resultModal = $('resultModal');
   const nameInput = $('nameInput'), phoneInput = $('phoneInput'), consentInput = $('consentInput');
-  const detailsError = $('detailsError'), oddsToggle = $('oddsToggle'), oddsPanel = $('oddsPanel');
+  const detailsError = $('detailsError');
   const termsToggle = $('termsToggle'), termsPanel = $('termsPanel');
   const soundToggle = $('soundToggle'), soundLabel = $('soundLabel');
   const canvas = $('wheelCanvas');
@@ -139,13 +139,15 @@
   function updateConsentUI(){
     const has = (nameInput.value.trim() || phoneInput.value.trim());
     $('consentWrap').style.display = has ? 'flex' : 'none';
+    const pw = $('publicWinnerWrap');
+    if (pw) pw.style.display = nameInput.value.trim() ? 'flex' : 'none';
+    if (!nameInput.value.trim() && $('publicWinnerInput')) $('publicWinnerInput').checked = false;
   }
   if (nameInput) nameInput.addEventListener('input', updateConsentUI);
   if (phoneInput) phoneInput.addEventListener('input', function(){ phoneInput.value = (phoneInput.value.match(/\d/g)||[]).join('').slice(0,10); updateConsentUI(); });
   updateConsentUI();
 
   function openDetails(){
-    if (existing){ showCoupon(existing, true); return; }
     if (!cfg.isActive || cfg.status === 'ended' || !prizes.length){
       showMessage('Spins are currently closed. ' + (cfg.status === 'ended' ? 'Existing coupons remain valid until expiry.' : 'Please check back later.'));
       return;
@@ -181,14 +183,14 @@
       spinning = false; setBusy(false);
       return;
     }
-    const idx = prizes.findIndex(function(p){ return String(p.id) === String(payload.winnerId || payload.prizeId); });
-    const winnerIndex = idx >= 0 ? idx : prizes.findIndex(function(p){ return p.label === payload.label; });
+    let winnerIndex = Number.isInteger(payload.segmentIndex) ? payload.segmentIndex : -1;
+    if (winnerIndex < 0 || winnerIndex >= prizes.length) winnerIndex = prizes.findIndex(function(p){ return p.label === payload.label; });
     animateTo(winnerIndex >= 0 ? winnerIndex : 0, payload);
   }
 
   function setBusy(busy){
-    [spinBtn, spinHubBtn].forEach(function(b){ if (b) b.disabled = !existing && (busy || !cfg.isActive || cfg.status === 'ended'); });
-    if (spinLabel) spinLabel.textContent = busy ? 'Spinning...' : (existing ? 'View Your Coupon' : ((cfg.isActive && cfg.status !== 'ended' && prizes.length) ? (cfg.ctaLabel || 'Spin to Win') : 'Spins Closed'));
+    [spinBtn, spinHubBtn].forEach(function(b){ if (b) b.disabled = busy || !cfg.isActive || cfg.status === 'ended' || !prizes.length; });
+    if (spinLabel) spinLabel.textContent = busy ? 'Spinning...' : ((cfg.isActive && cfg.status !== 'ended' && prizes.length) ? (cfg.ctaLabel || 'Spin to Win') : 'Spins Closed');
   }
 
   let rotation = 0;
@@ -237,10 +239,10 @@
     const n = prizes.length;
     const seg = (Math.PI*2)/n;
     const targetCenter = index*seg + seg/2;
-    const currentAngle = ((rotation % (Math.PI*2)) + Math.PI*2) % (Math.PI*2);
-    const desired = ((Math.PI*2 - targetCenter) % (Math.PI*2));
-    let delta = desired - currentAngle;
-    while (delta < 0) delta += Math.PI*2;
+    const currentMod = ((rotation % (Math.PI*2)) + Math.PI*2) % (Math.PI*2);
+    const desiredMod = ((targetCenter % (Math.PI*2)) + Math.PI*2) % (Math.PI*2);
+    let delta = desiredMod - currentMod;
+    while (delta <= 0) delta += Math.PI*2;
     delta += Math.PI*2 * 5;
     const start = rotation;
     const duration = reduceMotion ? 120 : 4600;
@@ -266,7 +268,7 @@
 
         spinning = false; setBusy(false);
         showCoupon(result, false);
-      }
+        }
     }
     requestAnimationFrame(frame);
   }
@@ -314,6 +316,7 @@
       body.set('name', nameInput.value.trim());
       body.set('phone', phoneInput.value.trim());
       body.set('consent', consentInput.checked ? '1':'0');
+      const pw = $('publicWinnerInput');
     }
     setBusy(true);
     try {
@@ -359,11 +362,6 @@
     submitSpin(false);
   });
 
-  if (oddsToggle) oddsToggle.addEventListener('click', function(){
-    const open = oddsPanel.hidden;
-    oddsPanel.hidden = !open;
-    oddsToggle.setAttribute('aria-expanded', open?'true':'false');
-  });
   if (termsToggle) termsToggle.addEventListener('click', function(){
     const open = termsPanel.hidden;
     termsPanel.hidden = !open;
@@ -406,7 +404,7 @@
   window.setInterval(updateCountdown, 1000);
   document.addEventListener('visibilitychange', function(){ if (!document.hidden) updateCountdown(); });
 
-  if (existing){
+  if (existing && !cfg.allowMultipleSpins){
     if (spinLabel) spinLabel.textContent = 'View Your Coupon';
     if (spinHubBtn) spinHubBtn.setAttribute('aria-label','View your coupon');
     const st = $('wheelStatus'); if (st) st.textContent = 'You already have a coupon for this campaign. Tap to view it.';

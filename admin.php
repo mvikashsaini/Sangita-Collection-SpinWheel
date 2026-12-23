@@ -127,25 +127,41 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 $stmt = $pdo->prepare('UPDATE prizes SET weight=? WHERE id=?');
                 foreach ($weights as $id => $value) {
                     $v = trim((string)$value);
+                    if ($v === '') $v = '0';
                     if (!preg_match('/^\d{1,5}(?:\.\d{1,2})?$/', $v)) { $pdo->rollBack(); throw new RuntimeException('Weights must be between 0 and 100 with at most 2 decimals.'); }
                     $bp = (int)round(((float)$v) * 100);
                     if ($bp > 10000) { $pdo->rollBack(); throw new RuntimeException('A weight cannot exceed 100%.'); }
                     $sum += $bp;
                     $stmt->execute([$bp, (int)$id]);
                 }
-                if ($sum !== 10000) { $pdo->rollBack(); throw new RuntimeException('Weights must total exactly 100.00%. Current total: ' . number_format($sum/100,2) . '%.'); }
+                $hasAny = false;
+                foreach ($weights as $id => $value) { if ((float)$value > 0) { $hasAny = true; break; } }
+                if (!$hasAny) { $pdo->rollBack(); throw new RuntimeException('At least one prize must have weight greater than 0%.'); }
+                if ($sum !== 10000) { $pdo->rollBack(); throw new RuntimeException('Weights must total exactly 100.00%. Current total: ' . number_format($sum/100,2) . '%. (0% is allowed for individual prizes)'); }
                 $pdo->commit();
                 bump_revision($settings);
                 $flash = 'Probability weights saved (100.00%).';
             } elseif ($action === 'coupon_settings') {
-                $days = (int)($_POST['coupon_validity_days'] ?? 7);
-                if ($days < 1 || $days > 365) throw new RuntimeException('Coupon validity must be between 1 and 365 days.');
                 $min = money_paise_from_rupees((string)($_POST['min_spend'] ?? '1500'));
                 if ($min < 0) throw new RuntimeException('Invalid minimum.');
-                $settings['coupon_validity_days'] = $days;
+                $v = (int)($_POST['coupon_validity_value'] ?? 24);
+                $u = (string)($_POST['coupon_validity_unit'] ?? 'hours');
+                if (!in_array($u, ['minutes','hours','days'], true)) $u = 'hours';
+                $max = $u === 'minutes' ? 525600 : ($u === 'hours' ? 8760 : 365);
+                if ($v < 1 || $v > $max) throw new RuntimeException('Coupon validity is out of range.');
                 $settings['min_spend_paise'] = $min;
+                $settings['coupon_validity_value'] = $v;
+                $settings['coupon_validity_unit'] = $u;
+                $settings['coupon_validity_days'] = max(1, (int)ceil(coupon_validity_seconds(array_merge($settings, ['coupon_validity_value'=>$v,'coupon_validity_unit'=>$u]))/86400));
+                $settings['show_coupon_countdown'] = !empty($_POST['show_coupon_countdown']);
+                $settings['default_browser_spin_limit'] = max(0, (int)($_POST['default_browser_spin_limit'] ?? 1));
+                $settings['auto_spin_after_expiry'] = !empty($_POST['auto_spin_after_expiry']);
+                $settings['auto_spin_after_redemption'] = !empty($_POST['auto_spin_after_redemption']);
+                $settings['max_active_coupons'] = max(1, (int)($_POST['max_active_coupons'] ?? 1));
+                $settings['allow_admin_extra_spins'] = !empty($_POST['allow_admin_extra_spins']);
+                $settings['extra_spins_bypass_active_limit'] = !empty($_POST['extra_spins_bypass_active_limit']);
                 bump_revision($settings);
-                $flash = 'Coupon settings saved. Previously issued coupons are unchanged.';
+                $flash = 'Coupon/spin settings saved. Previously issued coupons are unchanged.';
             } elseif ($action === 'website') {
                 $fields = ['brand_name','tagline','hero_eyebrow','hero_headline','hero_subtitle','cta_label','cta_label','store_address','store_phone','footer_note','seo_title','seo_description'];
                 foreach ($fields as $f) {
@@ -181,7 +197,11 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 }
                 $settings['social'] = $social; $settings['social_enabled'] = $enabled;
                 $settings['sound_enabled'] = !empty($_POST['sound_enabled']);
-                $flash = 'Social links and sound settings saved.';
+                $settings['call_button_enabled'] = !empty($_POST['call_button_enabled']);
+                $settings['call_phone_number'] = clean_text((string)($_POST['call_phone_number'] ?? ''), 30);
+                $settings['call_button_label'] = clean_text((string)($_POST['call_button_label'] ?? 'Call Us'), 40) ?: 'Call Us';
+                $settings['call_button_description'] = clean_text((string)($_POST['call_button_description'] ?? 'Talk to us'), 80) ?: 'Talk to us';
+                $flash = 'Social/contact links and sound settings saved.';
             } elseif ($action === 'redeem') {
                 $code = strtoupper(trim((string)($_POST['code'] ?? '')));
                 if (!preg_match('/^SC-[A-Z0-9-]{4,24}$/', $code)) throw new RuntimeException('Enter a valid coupon code.');

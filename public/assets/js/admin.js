@@ -26,17 +26,19 @@
   function updateTotal(){
     if (!total) return;
     const sum = weights.reduce(function(a,el){ return a + (parseFloat(el.value)||0); },0);
+    const hasAny = weights.some(function(el){ return (parseFloat(el.value)||0) > 0; });
     total.textContent = 'Total: ' + sum.toFixed(2) + '%';
-    total.classList.toggle('bad', Math.abs(sum-100) > 0.001);
+    total.classList.toggle('bad', !hasAny || Math.abs(sum-100) > 0.001);
   }
   weights.forEach(function(el){ el.addEventListener('input', updateTotal); });
   updateTotal();
   const weightsForm = document.getElementById('weightsForm');
   if (weightsForm) weightsForm.addEventListener('submit', function(e){
     const sum = weights.reduce(function(a,el){ return a + (parseFloat(el.value)||0); },0);
-    if (Math.abs(sum-100) > 0.001){
+    const hasAny = weights.some(function(el){ return (parseFloat(el.value)||0) > 0; });
+    if (!hasAny || Math.abs(sum-100) > 0.001){
       e.preventDefault();
-      alert('Weights must total exactly 100.00%. Current total: ' + sum.toFixed(2) + '%.');
+      alert('Weights must total exactly 100.00% (individual prizes can be 0%). Current total: ' + sum.toFixed(2) + '%.');
     }
   });
   const redeemCode = document.getElementById('redeemCode'), lookup = document.getElementById('redeemLookup');
